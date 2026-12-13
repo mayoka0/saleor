@@ -713,6 +713,46 @@ def test_apply_subtotal_discount_to_order_lines(
     )
 
 
+@pytest.mark.parametrize(
+    ("_case", "last_line_amount", "discount_amount", "expected_line_amounts"),
+    [
+        ("shares round up", "1.00", "0.03", ["0.99"] * 3 + ["1.00"] * 2),
+        (
+            "remainder exceeds last line",
+            "0.00",
+            "0.01",
+            ["0.00", "0.99"] + ["1.00"] * 3,
+        ),
+    ],
+)
+def test_apply_subtotal_discount_with_rounding(
+    _case, last_line_amount, discount_amount, expected_line_amounts
+):
+    # given
+    currency = "USD"
+    lines = [
+        OrderLine(
+            base_unit_price_amount=Decimal(amount),
+            undiscounted_base_unit_price_amount=Decimal(amount),
+            quantity=1,
+            currency=currency,
+        )
+        for amount in ["1.00"] * 4 + [last_line_amount]
+    ]
+    subtotal = sum((line.base_unit_price for line in lines), zero_money(currency))
+    discount = Money(discount_amount, currency)
+
+    # when
+    apply_subtotal_discount_to_order_lines(lines, subtotal, discount)
+
+    # then
+    line_totals = [line.total_price_net for line in lines]
+    assert sorted(line_totals) == [
+        Money(amount, currency) for amount in expected_line_amounts
+    ]
+    assert sum(line_totals, zero_money(currency)) == subtotal - discount
+
+
 @pytest.mark.parametrize("discount", ["10", "1", "17.3", "10000", "0"])
 def test_apply_subtotal_discount_to_order_lines_order_with_single_line(
     discount,

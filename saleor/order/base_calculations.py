@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING, cast
 from django.conf import settings
 from prices import Money, TaxedMoney
 
-from ..core.prices import quantize_price
+from ..core.prices import discount_line_totals, quantize_price
 from ..core.taxes import zero_money
 from ..discount import DiscountType, DiscountValueType
 from ..discount.models import OrderDiscount
@@ -200,67 +200,19 @@ def calculate_prices(
     return subtotal, shipping_price
 
 
-def _get_total_price_with_subtotal_discount_for_order_line(
-    line: "OrderLine", discount: Money
-) -> Money:
-    """Get subtotal discount for a given order line."""
-
-    currency = discount.currency
-    # This price includes line level discounts, but not entire order ones.
-    base_line_total = base_order_line_total(line).price_with_discounts.net
-    total_price = max(base_line_total - discount, zero_money(currency))
-    return total_price
-
-
 def propagate_order_discount_on_order_lines_prices(
     lines: Iterable["OrderLine"],
     base_subtotal: Money,
     subtotal_discount: Money,
 ) -> Iterable[tuple["OrderLine", Money]]:
-    """Return the line with new total price.
-
-    The total price contains propagated order discount.
-    """
+    """Return each order line with its share of the subtotal discount applied."""
     lines = list(lines)
-    lines_count = len(lines)
-    if lines_count == 1:
-        line = lines[0]
-        yield (
-            line,
-            _get_total_price_with_subtotal_discount_for_order_line(
-                line, subtotal_discount
-            ),
-        )
-
-    # Handle order with multiple lines - propagate the order discount proportionally
-    # to the lines.
-    elif lines_count > 1:
-        remaining_discount = subtotal_discount
-        for idx, line in enumerate(lines):
-            if not base_subtotal.amount:
-                yield line, zero_money(base_subtotal.currency)
-            elif idx < lines_count - 1:
-                share = (
-                    line.base_unit_price_amount * line.quantity / base_subtotal.amount
-                )
-                discount = quantize_price(
-                    min(share * subtotal_discount, base_subtotal),
-                    base_subtotal.currency,
-                )
-                yield (
-                    line,
-                    _get_total_price_with_subtotal_discount_for_order_line(
-                        line, discount
-                    ),
-                )
-                remaining_discount -= discount
-            else:
-                yield (
-                    line,
-                    _get_total_price_with_subtotal_discount_for_order_line(
-                        line, remaining_discount
-                    ),
-                )
+    line_totals = [line.base_unit_price * line.quantity for line in lines]
+    yield from zip(
+        lines,
+        discount_line_totals(line_totals, subtotal_discount, subtotal=base_subtotal),
+        strict=True,
+    )
 
 
 def get_total_price_with_subtotal_discount_for_order_line(
@@ -283,7 +235,6 @@ def apply_subtotal_discount_to_order_lines(
     subtotal_discount: Money,
 ):
     """Calculate order lines prices after applying discounts to entire subtotal."""
-    # Handle order with single line - propagate the whole discount to the single line.
     for line, total_price in propagate_order_discount_on_order_lines_prices(
         lines, base_subtotal, subtotal_discount
     ):

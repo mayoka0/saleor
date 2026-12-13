@@ -1,3 +1,4 @@
+from dataclasses import replace
 from decimal import Decimal
 
 from prices import Money, TaxedMoney
@@ -11,8 +12,10 @@ from ..base_calculations import (
     calculate_base_line_total_price,
     calculate_base_line_unit_price,
     checkout_total,
+    get_line_total_price_with_propagated_checkout_discount,
 )
 from ..fetch import fetch_checkout_info, fetch_checkout_lines
+from ..models import CheckoutLine
 
 
 def test_calculate_base_line_unit_price(checkout_with_single_item):
@@ -850,3 +853,42 @@ def test_checkout_total_gift_promotion(
         net * checkout.lines.first().quantity + shipping_channel_listings.price
     )
     assert total == expected_price
+
+
+def test_checkout_line_totals_with_discount_rounding(
+    checkout_with_single_item, voucher
+):
+    # given
+    checkout = checkout_with_single_item
+    currency = checkout.currency
+    line_price = Money("1.00", currency)
+    discount = Money("0.03", currency)
+    checkout.discount = discount
+    (line_info,), _ = fetch_checkout_lines(checkout)
+    lines = [
+        replace(
+            line_info,
+            line=CheckoutLine(
+                quantity=1,
+                currency=currency,
+                price_override=line_price.amount,
+            ),
+        )
+        for _ in range(5)
+    ]
+    checkout_info = fetch_checkout_info(
+        checkout, lines, get_plugins_manager(allow_replica=False)
+    )
+    checkout_info.voucher = voucher
+
+    # when
+    line_totals = [
+        get_line_total_price_with_propagated_checkout_discount(
+            checkout_info, lines, line
+        )
+        for line in lines
+    ]
+
+    # then
+    assert sorted(line_totals) == [Money("0.99", currency)] * 3 + [line_price] * 2
+    assert sum(line_totals, Money(0, currency)) == line_price * len(lines) - discount
